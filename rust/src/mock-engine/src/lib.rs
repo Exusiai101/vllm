@@ -45,6 +45,11 @@ pub struct Opt {
     /// Log a summary line for each request.
     #[arg(long)]
     pub log_requests: bool,
+
+    /// Minimum time between decode steps, like a real engine's step latency.
+    /// 0 steps as fast as possible.
+    #[arg(long, default_value_t = 0)]
+    pub step_delay_ms: u64,
 }
 
 /// Run one mock engine until shutdown or transport failure.

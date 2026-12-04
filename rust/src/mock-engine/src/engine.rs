@@ -12,6 +12,7 @@ use rmpv::Value;
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::yield_now;
+use tokio::time::{Duration, Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use vllm_engine_core_client::protocol::logprobs::{MaybeWireLogprobs, WireLogprobs};
@@ -486,6 +487,8 @@ pub(crate) async fn run_engine_loop(
         opt,
         active_requests: HashMap::new(),
     };
+    let step_delay = Duration::from_millis(engine.opt.step_delay_ms);
+    let mut next_step_at = Instant::now();
 
     loop {
         let outputs = tokio::select! {
@@ -500,7 +503,14 @@ pub(crate) async fn run_engine_loop(
 
             // If there are active requests, step them once after yielding to the scheduler to
             // avoid blocking the engine loop while still making steady progress on request outputs.
-            _ = yield_now(), if !engine.active_requests.is_empty() => {
+            _ = yield_now(), if step_delay.is_zero() && !engine.active_requests.is_empty() => {
+                engine.step()
+            }
+
+            _ = sleep_until(next_step_at),
+                if !step_delay.is_zero() && !engine.active_requests.is_empty() =>
+            {
+                next_step_at = Instant::now() + step_delay;
                 engine.step()
             }
         };
