@@ -64,6 +64,50 @@ from vllm.tool_parsers.tool_strict_level import ToolStrictLevel
 logger = init_logger(__name__)
 
 
+class TokenIdHistory(list[int]):
+    """A stream's token IDs, with `in` in O(1) instead of O(len).
+
+    Legacy parsers test `token_id in previous_token_ids` on every delta; with a
+    plain list that is quadratic over a stream. Each prefix of a stream shares
+    one map from a token ID to its first position.
+    """
+
+    __slots__ = ("_first_index",)
+
+    def __init__(
+        self,
+        token_ids: Sequence[int] = (),
+        first_index: dict[int, int] | None = None,
+    ):
+        super().__init__(token_ids)
+        if first_index is None:
+            first_index = {}
+            for i, token_id in enumerate(self):
+                first_index.setdefault(token_id, i)
+        self._first_index = first_index
+
+    def __contains__(self, token_id: object) -> bool:
+        try:
+            i = self._first_index.get(token_id)  # type: ignore[call-overload]
+        except TypeError:
+            return super().__contains__(token_id)
+        return i is not None and i < len(self) and self[i] == token_id
+
+    def extended(self, token_ids: Sequence[int]) -> "TokenIdHistory":
+        """Return a copy with `token_ids` appended, sharing the position map."""
+        first_index = self._first_index
+        current = TokenIdHistory(self, first_index)
+        start = len(current)
+        current.extend(token_ids)
+        for i in range(start, len(current)):
+            token_id = current[i]
+            j = first_index.get(token_id)
+            # A position can be left by a delta that was never committed.
+            if j is None or j >= i or current[j] != token_id:
+                first_index[token_id] = i
+        return current
+
+
 @dataclass(slots=True)
 class StreamState:
     """Mutable state for `Parser.parse_delta()`. One per stream."""
@@ -91,9 +135,13 @@ class StreamState:
     ) -> tuple[str, list[int]]:
         if self.engine_based:
             return delta_text, delta_token_ids
+        previous_token_ids = self.previous_token_ids
+        if not isinstance(previous_token_ids, TokenIdHistory):
+            previous_token_ids = TokenIdHistory(previous_token_ids)
+            self.previous_token_ids = previous_token_ids
         return (
             self.previous_text + delta_text,
-            self.previous_token_ids + delta_token_ids,
+            previous_token_ids.extended(delta_token_ids),
         )
 
     def commit(

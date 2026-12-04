@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import json
+import random
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +15,11 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionToolsParam,
 )
 from vllm.exceptions import VLLMValidationError
-from vllm.parser.abstract_parser import DelegatingParser, structured_outputs_to_format
+from vllm.parser.abstract_parser import (
+    DelegatingParser,
+    StreamState,
+    structured_outputs_to_format,
+)
 from vllm.sampling_params import StructuredOutputsParams
 from vllm.tool_parsers.abstract_tool_parser import ToolParser
 from vllm.tool_parsers.qwen3_engine_tool_parser import Qwen3EngineToolParser
@@ -330,3 +335,31 @@ def test_structured_outputs_to_format_rejects_deeply_nested_string(field):
         )
     with pytest.raises(VLLMValidationError, match="nested too deeply"):
         structured_outputs_to_format(StructuredOutputsParams(**{field: value}))
+
+
+def test_stream_state_token_id_membership_matches_list():
+    """Legacy parsers test `token_id in previous_token_ids` on every delta, so
+    the stream's token IDs answer `in` from a position map. Answers must match
+    a plain list, also after a delta that was never committed (`parse_delta`
+    raised) and after a phase change commits a plain list."""
+    rng = random.Random(0)
+    for _ in range(500):
+        state = StreamState()
+        committed: list[int] = []
+        for _ in range(rng.randrange(1, 40)):
+            delta = [rng.randrange(8) for _ in range(rng.randrange(4))]
+            current_text, current = state.advance("x", delta)
+            previous = state.previous_token_ids
+            assert previous == committed and current == committed + delta
+            for token_id in range(-1, 9):
+                assert (token_id in previous) == (token_id in committed)
+                assert (token_id in current) == (token_id in committed + delta)
+            roll = rng.random()
+            if roll < 0.25:
+                continue
+            if roll < 0.3:
+                committed = [3, 5]
+                state.commit("", list(committed))
+                continue
+            state.commit(current_text, current)
+            committed = committed + delta
